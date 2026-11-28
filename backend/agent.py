@@ -147,8 +147,18 @@ def run_search(candidate_readable_id, user, limit_per_provider=10, force=False):
                             j = conn.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
                             if j:
                                 jobs.append(dict(j))
+                        # Recompute status breakdown from the stored listings so the cached
+                        # response has exactly the same shape as a fresh search.
+                        statuses = [j.get("verification_status") for j in jobs]
+                        counts = {
+                            "retrieved": len(jobs),
+                            "verified": statuses.count("VERIFIED"),
+                            "uncertain": statuses.count("UNCERTAIN"),
+                            "expired": statuses.count("EXPIRED"),
+                        }
                         return {"ok": True, "cached": True, "search_id": recent["id"], "analysis": analysis,
                                 "jobs": jobs, "providers_used": json.loads(recent["providers_json"] or "[]"),
+                                "provider_errors": {}, "counts": counts,
                                 "note": f"Cached results from {recent['search_date']} (within {CACHE_HOURS}h). Use force=true to re-run."}
                 except Exception:
                     pass

@@ -160,6 +160,17 @@ class PipelineTests(unittest.TestCase):
         r2 = agentmod.run_search(self.readable, self.user, force=True)
         self.assertFalse(r2["cached"])
 
+    def test_05b_cached_response_has_same_shape_as_fresh(self):
+        """A cached answer must expose the same keys the UI reads as a fresh search."""
+        fresh = agentmod.run_search(self.readable, self.user, force=True)
+        self.assertFalse(fresh["cached"])
+        cached = agentmod.run_search(self.readable, self.user, force=False)
+        self.assertTrue(cached["cached"], "second identical search should be served from cache")
+        for key in ("ok", "cached", "search_id", "analysis", "jobs", "providers_used", "counts", "note"):
+            self.assertIn(key, cached, f"cached response missing '{key}'")
+        self.assertEqual(set(cached["counts"]), {"retrieved", "verified", "uncertain", "expired"})
+        self.assertEqual(cached["counts"], fresh["counts"])
+
     def test_06_search_history_and_links(self):
         conn = get_conn()
         s = conn.execute("SELECT * FROM job_searches WHERE candidate_id=? ORDER BY search_date DESC", (self.cid,)).fetchone()
