@@ -11,13 +11,18 @@ import re, urllib.request, urllib.error
 from datetime import datetime, timezone
 from .db import now_iso
 
+# Deliberately narrow: bare tokens like "404" or "closed" appear on healthy pages
+# (e.g. "experience with HTTP 404 handling"), so only explicit vacancy-level
+# phrases count as an expiry signal. A 404/410 HTTP *status* is handled separately
+# below, where the response code is actually known to be an error.
 EXPIRED_PATTERNS = [
     r"job (has been )?(closed|expired|filled|removed)",
-    r"position (has been )?(closed|filled)",
-    r"no longer (accepting|available|hiring)",
-    r"this (job|position|listing) (is )?(no longer|expired|closed)",
-    r"applications? (are )?closed",
-    r"page not found", r"404",
+    r"position (has been )?(closed|filled|no longer available)",
+    r"no longer (accepting|available|hiring|open)",
+    r"this (job|position|listing|vacancy) (is )?(no longer|expired|closed|unavailable)",
+    r"applications? (are|is) (now )?closed",
+    r"vacancy (has )?(expired|closed)",
+    r"this (job|vacancy) (posting )?(has )?expired",
 ]
 SUSPICIOUS_PATTERNS = [r"lorem ipsum", r"coming soon", r"under construction"]
 

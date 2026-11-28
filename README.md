@@ -35,7 +35,8 @@ job_recruitment_1/
 │   └── app.js                  # all views: dashboard, CRM, CV, agent, jobs, settings
 ├── tests/
 │   ├── test_system.py          # 19 acceptance/security tests over real HTTP
-│   └── test_pipeline.py        # 9 pipeline tests (dedupe/verify/cache) with mock adapters
+│   ├── test_pipeline.py        # 10 pipeline tests (dedupe/verify/cache) with mock adapters
+│   └── test_gaps.py            # 14 tests for the §20 criteria the first two missed
 ├── data/                       # SQLite database + generated CV PDFs (git-ignored)
 └── docs/                       # additional notes (API reference)
 ```
@@ -174,7 +175,9 @@ Run the tests:
 
 ```bash
 python3 tests/test_system.py     # 19 acceptance + security tests (real HTTP server)
-python3 tests/test_pipeline.py   # 9 pipeline tests with injected mock adapters
+python3 tests/test_pipeline.py   # 10 pipeline tests with injected mock adapters
+python3 tests/test_gaps.py       # 14 tests: multi-record CRM, provider testing,
+                                 #   every verification branch, CV freshness, search isolation
 ```
 
 ## 8. Testing results
@@ -183,8 +186,11 @@ Both suites pass on a clean checkout:
 
 ```
 tests/test_system.py    Ran 19 tests … OK
-tests/test_pipeline.py  Ran 9 tests … OK
+tests/test_pipeline.py  Ran 10 tests … OK
+tests/test_gaps.py      Ran 14 tests … OK
 ```
+
+**43 tests total, all passing.**
 
 Covered: unauthenticated access rejected; login/logout/`me`; candidate creation with unique
 permanent ID; duplicate-email rejection; partial update preserving omitted fields; multiple
@@ -214,7 +220,12 @@ duplicate job rows.
   an error until an administrator supplies a base URL and optional bearer key.
 - Verification fetches the listing and application URLs and inspects the HTML for expiry signals.
   Sites that render entirely client-side, or that block scripted requests (401/403/429), yield
-  `UNCERTAIN` by design — never a false `VERIFIED`.
+  `UNCERTAIN` by design — never a false `VERIFIED`. Expiry detection is phrase-based and
+  deliberately narrow (it ignores bare tokens such as "404" in ordinary page text), so a vacancy
+  whose page uses unusual wording may be graded `UNCERTAIN` rather than `EXPIRED`.
+- No browser is available in the build sandbox, so the frontend is verified by static syntax
+  checking and by exercising every API endpoint it calls; the UI itself has **not** been
+  driven through an automated browser test.
 - Job searches run synchronously inside the request (bounded by the per-provider limit and a 15 s
   timeout each). A background worker queue is not implemented; long searches therefore hold one
   request open.
