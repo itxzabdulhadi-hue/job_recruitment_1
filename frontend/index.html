@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Placement — AI Job Search &amp; CV System</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="login-view" class="login-wrap">
+  <div class="login-card">
+    <h1>Job Placement System</h1>
+    <p class="muted">AI-powered job placement &amp; CV management</p>
+    <label>Email <input id="login-email" type="email" autocomplete="username"></label>
+    <label>Password <input id="login-password" type="password" autocomplete="current-password"></label>
+    <button id="login-btn" class="primary">Log in</button>
+    <p id="login-error" class="error"></p>
+    <p class="muted small">Default admin: <code>admin@example.com</code> / <code>Admin123!</code> (change via env vars)</p>
+  </div>
+</div>
+<div id="app-view" class="hidden">
+  <aside class="sidebar">
+    <div class="brand">Job Placement</div>
+    <nav id="nav"></nav>
+    <div class="sidebar-foot">
+      <div id="user-info" class="muted small"></div>
+      <button id="logout-btn">Log out</button>
+    </div>
+  </aside>
+  <main id="main"></main>
+</div>
+<div id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

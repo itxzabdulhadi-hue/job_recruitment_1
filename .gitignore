@@ -1,0 +1,22 @@
+# runtime data
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/cvs/
+*.sqlite3
+
+# secrets
+.env
+.env.local
+.env.*.local
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/
