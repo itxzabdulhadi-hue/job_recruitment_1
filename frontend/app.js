@@ -368,10 +368,31 @@ async function vAgent(m){
       <label class="chk"><input type="checkbox" id="ag-force"> Force refresh (ignore cache)</label>
     </div>
     <p class="small muted">The agent never submits applications. You apply manually through the direct links.</p>
+    <div id="ag-providers" class="small"></div>
     <p id="ag-msg" class="muted"></p>
     <div id="ag-analysis"></div>
   </div>
   <div id="ag-results"></div>`;
+
+  // Surface provider readiness *before* the user runs a search — an empty result
+  // with no enabled providers is the most common cause of "no results".
+  async function refreshProviderBanner(){
+    try{
+      const d = await api("/api/providers");
+      const enabled = d.providers.filter(p => p.enabled);
+      const ok = enabled.filter(p => p.status === "connected");
+      const el = $("#ag-providers");
+      if(!enabled.length){
+        el.innerHTML = `<span class="warn">⚠ No providers are enabled, so a search can only return zero jobs.
+          Go to <b>API Integrations</b> and configure + enable at least one provider.</span>`;
+        return;
+      }
+      const list = enabled.map(p => `${esc(p.display_name)} (${esc(p.status)})`).join(", ");
+      el.innerHTML = `<span class="${ok.length?"muted":"warn"}">
+        ${enabled.length} provider(s) enabled${ok.length?"":` — none have a successful connection yet`}: ${list}</span>`;
+    }catch(e){ /* admin-only endpoint: candidates simply don't see it */ }
+  }
+  refreshProviderBanner();
   $("#ag-run").onclick=async()=>{
     const cid = $("#ag-id").value.trim();
     if(!cid){ $("#ag-msg").textContent = "Enter a candidate ID."; return; }
@@ -391,6 +412,21 @@ async function vAgent(m){
         : `Searched ${(r.providers_used||[]).length} enabled provider(s). Retrieved ${r.counts.retrieved} unique listings — ${r.counts.verified} verified, ${r.counts.uncertain} uncertain, ${r.counts.expired} expired.`
           + (Object.keys(errs).length ? `<br><span class="warn">Provider errors (other providers continued): ${esc(Object.entries(errs).map(([k,v])=>k+": "+v).join(" | "))}</span>` : "");
       $("#ag-results").innerHTML = jobCards(r.jobs||[], true);
+      if((r.jobs||[]).length === 0 && !r.cached){
+        const errs = r.provider_errors || {};
+        const used = r.providers_used || [];
+        let why;
+        if(used.length === 0){
+          why = "No providers were enabled, so nothing could be searched. Enable one in <b>API Integrations</b>.";
+        } else if(Object.keys(errs).length === used.length){
+          why = "Every enabled provider failed. Details are listed above and on each provider card in <b>API Integrations</b>.";
+        } else {
+          why = "The providers responded but returned no matching vacancies for this candidate's titles and skills. "
+              + "Try widening the preferred job titles in the CRM.";
+        }
+        $("#ag-results").innerHTML = `<div class="card"><h3>No results — why?</h3><p>${why}</p>
+          ${Object.keys(errs).length?`<p class="small muted">Provider errors: ${esc(Object.entries(errs).map(([k,v])=>k+": "+v).join(" | "))}</p>`:""}</div>`;
+      }
     }catch(e){
       $("#ag-msg").innerHTML = `<span class="error">${esc(e.message)}</span>`;
     } finally { btn.disabled=false; btn.textContent="Find jobs"; }

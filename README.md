@@ -171,6 +171,23 @@ bootstrap administrator (`ADMIN_EMAIL` / `ADMIN_PASSWORD`). Log in, then:
    the results with direct application links.
 5. **Job Listings / Job Searches** — review stored listings and per-search history.
 
+### Why a job search returns no jobs
+
+Run `python3 doctor.py USR-000001` — it checks the database, which providers are enabled,
+missing credentials, whether the provider hosts are reachable from this machine, and then runs a
+real search and explains the outcome. The three causes, in order of likelihood:
+
+1. **No provider is enabled.** All eight ship disabled. A search with nothing enabled can only
+   return zero. Fix: *API Integrations → Configure → Enable* (and *Test connection*).
+2. **No credentials for the enabled provider.** Adzuna, Jooble, JSearch and SkillzDunya need keys.
+   Careerjet, Remotive, Greenhouse and Lever are public and need none.
+3. **The machine cannot reach the provider hosts.** Providers are external services; the app
+   cannot invent listings. If outbound internet is blocked (many CI sandboxes and corporate
+   networks do this), every provider fails with a network error. Run the app somewhere with
+   normal internet access.
+
+The agent UI now states which of these applies instead of showing a bare empty list.
+
 ### Troubleshooting
 
 | Symptom | Cause / fix |
