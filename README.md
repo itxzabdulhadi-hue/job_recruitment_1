@@ -171,6 +171,18 @@ bootstrap administrator (`ADMIN_EMAIL` / `ADMIN_PASSWORD`). Log in, then:
    the results with direct application links.
 5. **Job Listings / Job Searches** — review stored listings and per-search history.
 
+### Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `Address already in use` | Another instance is running. Find it with `ss -ltnp \| grep 8000` (or `lsof -i :8000`) and stop it, or start on another port: `PORT=8010 python3 run.py`. |
+| `ModuleNotFoundError: No module named 'backend'` | Start from the repository root (`python3 run.py`), not from inside `backend/`. |
+| Banner prints nothing when piping output | Fixed: `run.py` line-buffers stdout. Otherwise set `PYTHONUNBUFFERED=1`. |
+| Logged out / stored provider keys stop decrypting | `SECRET_KEY` changed. Credentials are encrypted with it — keep it stable, or re-enter the credentials. |
+| Forgot the admin password | No reset flow exists. Stop the server, delete the admin row *or* the whole DB, restart: `sqlite3 data/app.db "DELETE FROM users WHERE role='admin';"` then start again to re-bootstrap from `ADMIN_EMAIL`/`ADMIN_PASSWORD`. |
+| Provider stays `error` after Test connection | The API rejected the credentials or the host is unreachable. The exact message is shown on the card and stored in `last_error`. |
+| Start completely fresh | Stop the server and `rm -rf data/app.db data/cvs` — schema and bootstrap admin are recreated on next start. |
+
 Run the tests:
 
 ```bash

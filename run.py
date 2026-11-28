@@ -30,6 +30,12 @@ def load_env():
 
 def main():
     load_env()
+    # Line-buffer stdout so the banner and request log appear immediately when
+    # output is piped (previews, `| tee`, systemd, Docker).
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
     os.chdir(BASE)
     from backend.api import run
     host = os.environ.get("HOST", "0.0.0.0")
