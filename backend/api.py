@@ -84,10 +84,26 @@ def candidate_detail(conn, cid):
             "searches": [dict(r) for r in conn.execute("SELECT * FROM job_searches WHERE candidate_id=? ORDER BY search_date DESC", (c["id"],))]}
 
 class Handler(BaseHTTPRequestHandler):
+    # Allow the app to be embedded in the preview iframe / served behind a proxy.
+    def end_headers(self):
+        self.send_header("X-Frame-Options", "ALLOWALL")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def log_message(self, *a):
-        pass
+        # structured-ish minimal logging; never log request bodies or credentials
+        print(f"{self.command} {self.path} -> {getattr(self, '_status', '')}")
 
     def _send(self, code, body, ctype="application/json"):
+        self._status = code
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
         elif isinstance(body, str):
@@ -99,6 +115,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, code, obj):
+        self._status = code
         self._send(code, obj)
 
     def _body(self):
