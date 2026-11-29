@@ -62,6 +62,32 @@ def upsert_child(conn, table, candidate_id, items, fields):
         ph = ",".join(["?"] * len(vals))
         conn.execute(f"INSERT INTO {table}({cols}) VALUES({ph})", vals)
 
+def dedupe_presented(rows):
+    """Presentation guard: never show the same vacancy twice.
+
+    Storage already merges duplicates, but rows created before the dedupe fix (or
+    by concurrent searches) could still repeat. Collapse on title+company (both
+    non-empty) and on normalized application URL, keeping the entry with the
+    strongest verification status.
+    """
+    rank = {"VERIFIED": 0, "UNCERTAIN": 1, "EXPIRED": 2}
+    seen = {}
+    order = []
+    for r in rows:
+        title = (r.get("title") or "").strip().lower()
+        company = (r.get("company") or "").strip().lower()
+        url = (r.get("application_url") or r.get("listing_url") or "").strip().lower()
+        key = (title, company) if title and company else ("url", url) if url else ("id", r.get("id"))
+        if key not in seen:
+            seen[key] = r
+            order.append(key)
+        else:
+            keep, other = seen[key], r
+            if rank.get(other.get("verification_status"), 9) < rank.get(keep.get("verification_status"), 9):
+                seen[key] = other
+    return [seen[k] for k in order]
+
+
 def candidate_detail(conn, cid):
     c = conn.execute("SELECT * FROM candidates WHERE id=? OR readable_id=?", (cid, cid)).fetchone()
     if not c:
@@ -511,9 +537,19 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json(403, {"error": "Forbidden"})
                 finally:
                     conn.close()
+            verified_only = bool(b.get("verified_only", False))
             res = agentmod.run_search(cid, u, limit_per_provider=int(b.get("limit", 10)), force=bool(b.get("force", False)))
             if not res.get("ok"):
                 return self._json(404, res)
+            if verified_only:
+                # Opt-in filter for users who only want confirmed-live vacancies.
+                # Nothing is hidden silently: the API always reports both totals.
+                jobs = res.get("jobs") or []
+                kept = [j for j in jobs if j.get("verification_status") == "VERIFIED"]
+                res["jobs"] = kept
+                res["filtered"] = {"verified_only": True,
+                                   "shown": len(kept),
+                                   "hidden": len(jobs) - len(kept)}
             return self._json(200, res)
 
         # Jobs
@@ -523,12 +559,21 @@ class Handler(BaseHTTPRequestHandler):
                 return
             conn = get_conn()
             try:
-                status = (qs.get("status", [""])[0] or "").strip()
+                status = (qs.get("status", [""])[0] or "").strip().upper()
+                verified_only = (qs.get("verified_only", ["0"])[0] or "0") in ("1", "true", "yes")
+                uniq = (qs.get("unique", ["1"])[0] or "1") not in ("0", "false", "no")
+                sql = "SELECT * FROM jobs WHERE 1=1"
+                args = []
                 if status:
-                    rows = conn.execute("SELECT * FROM jobs WHERE verification_status=? ORDER BY last_retrieved DESC LIMIT 500", (status,)).fetchall()
-                else:
-                    rows = conn.execute("SELECT * FROM jobs ORDER BY last_retrieved DESC LIMIT 500").fetchall()
-                return self._json(200, {"jobs": [dict(r) for r in rows]})
+                    sql += " AND verification_status=?"
+                    args.append(status)
+                if verified_only:
+                    sql += " AND verification_status='VERIFIED'"
+                sql += " ORDER BY last_retrieved DESC LIMIT 500"
+                rows = [dict(r) for r in conn.execute(sql, args).fetchall()]
+                if uniq:
+                    rows = dedupe_presented(rows)
+                return self._json(200, {"jobs": rows, "count": len(rows)})
             finally:
                 conn.close()
         m = re.match(r"^/api/jobs/([^/]+)$", path)

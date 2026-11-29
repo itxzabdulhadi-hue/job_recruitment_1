@@ -36,7 +36,8 @@ job_recruitment_1/
 ├── tests/
 │   ├── test_system.py          # 19 acceptance/security tests over real HTTP
 │   ├── test_pipeline.py        # 10 pipeline tests (dedupe/verify/cache) with mock adapters
-│   └── test_gaps.py            # 14 tests for the §20 criteria the first two missed
+│   ├── test_gaps.py            # 16 tests for the §20 criteria the first two missed
+│   └── test_uniqueness.py      # 8 tests: no false merges, no duplicates, verified-only
 ├── data/                       # SQLite database + generated CV PDFs (git-ignored)
 └── docs/                       # additional notes (API reference)
 ```
@@ -205,21 +206,23 @@ Run the tests:
 ```bash
 python3 tests/test_system.py     # 19 acceptance + security tests (real HTTP server)
 python3 tests/test_pipeline.py   # 10 pipeline tests with injected mock adapters
-python3 tests/test_gaps.py       # 14 tests: multi-record CRM, provider testing,
+python3 tests/test_gaps.py       # 16 tests: multi-record CRM, provider testing,
                                  #   every verification branch, CV freshness, search isolation
+python3 tests/test_uniqueness.py # 8 tests: duplicate handling and verified-only filtering
 ```
 
 ## 8. Testing results
 
-Both suites pass on a clean checkout:
+All suites pass on a clean checkout:
 
 ```
 tests/test_system.py    Ran 19 tests … OK
 tests/test_pipeline.py  Ran 10 tests … OK
-tests/test_gaps.py      Ran 14 tests … OK
+tests/test_gaps.py      Ran 16 tests … OK
+tests/test_uniqueness.py Ran 8 tests … OK
 ```
 
-**43 tests total, all passing.**
+**53 tests total, all passing.**
 
 Covered: unauthenticated access rejected; login/logout/`me`; candidate creation with unique
 permanent ID; duplicate-email rejection; partial update preserving omitted fields; multiple

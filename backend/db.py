@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   source_provider TEXT, sources_json TEXT DEFAULT '[]',
   listing_url TEXT, application_url TEXT,
   last_retrieved TEXT, last_verified TEXT, verification_status TEXT DEFAULT 'UNCERTAIN',
-  verification_evidence TEXT DEFAULT ''
+  verification_evidence TEXT DEFAULT '', multi_source INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS job_searches (
   id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
@@ -124,10 +124,22 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 """
 
+# Columns added after the first release. init_db() adds them to pre-existing
+# databases so upgrades do not require deleting data.
+_MIGRATIONS = [
+    ("jobs", "multi_source", "ALTER TABLE jobs ADD COLUMN multi_source INTEGER DEFAULT 0"),
+]
+
 def init_db():
     conn = get_conn()
     try:
         conn.executescript(SCHEMA)
+        for table, column, ddl in _MIGRATIONS:
+            cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if cols and column not in cols:
+                conn.execute(ddl)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_verification ON jobs(verification_status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_external ON jobs(external_id)")
         conn.commit()
     finally:
         conn.close()

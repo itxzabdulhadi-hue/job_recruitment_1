@@ -185,11 +185,35 @@ class GapTests(unittest.TestCase):
             v._fetch = orig
 
     def test_06_verified_requires_evidence(self):
+        # VERIFIED now requires: 200 + title/company on page + hiring signal +
+        # reachable apply destination + description or closing date.
         job = {"listing_url": "https://x.test/j", "application_url": "https://x.test/j/apply",
-               "description": "Build backend services."}
-        status, ev = self._with_fetch(200, "<html>Backend Engineer at Acme. Apply now.</html>", job)
+               "description": "Build backend services.",
+               "title": "Backend Engineer", "company": "Acme"}
+        page = "<html><h1>Backend Engineer</h1><p>Acme. Responsibilities: build services. Apply now.</p></html>"
+        status, ev = self._with_fetch(200, page, job)
         self.assertEqual(status, "VERIFIED", ev)
         self.assertIn("HTTP 200", ev)
+        self.assertIn("hiring signal", ev)
+
+    def test_06b_200_on_generic_page_is_not_verified(self):
+        """A 200 that does not mention the vacancy is a shell, not proof."""
+        job = {"listing_url": "https://x.test/j", "application_url": "https://x.test/j/a",
+               "description": "d", "title": "Backend Engineer", "company": "Acme"}
+        status, ev = self._with_fetch(200, "<html>Welcome to Acme. Browse our opportunities.</html>", job)
+        self.assertEqual(status, "UNCERTAIN", ev)
+
+    def test_06c_unreachable_apply_link_is_not_verified(self):
+        job = {"listing_url": "https://x.test/j", "application_url": "https://x.test/j/a",
+               "description": "d", "title": "Backend Engineer", "company": "Acme"}
+        orig = v._fetch
+        v._fetch = lambda url, timeout=10: (200, "Backend Engineer Acme Responsibilities Apply now") \
+            if url.endswith("/j") else (500, "boom")
+        try:
+            status, ev = v.verify_job(job)
+        finally:
+            v._fetch = orig
+        self.assertEqual(status, "UNCERTAIN", ev)
 
     def test_07_http_200_alone_is_not_verified(self):
         job = {"listing_url": "https://x.test/j", "application_url": "", "description": ""}
@@ -211,8 +235,9 @@ class GapTests(unittest.TestCase):
     def test_10_bare_404_text_does_not_expire_healthy_job(self):
         """Regression: '404' inside ordinary page text must not expire an active listing."""
         job = {"listing_url": "https://x.test/j", "application_url": "https://x.test/j/a",
-               "description": "Build services."}
-        status, ev = self._with_fetch(200, "Backend Engineer. Nice to have: HTTP 404 handling.", job)
+               "description": "Build services.", "title": "Backend Engineer", "company": "Acme"}
+        page = "Backend Engineer at Acme. Responsibilities. Nice to have: HTTP 404 handling."
+        status, ev = self._with_fetch(200, page, job)
         self.assertEqual(status, "VERIFIED", ev)
 
     def test_11_blocked_and_unreachable_are_uncertain(self):
@@ -225,8 +250,10 @@ class GapTests(unittest.TestCase):
         past = {"listing_url": "https://x.test/j", "application_url": "https://x.test/j/a",
                 "description": "d", "closing_date": "2000-01-01T00:00:00+00:00"}
         self.assertEqual(self._with_fetch(200, "active", past)[0], "EXPIRED")
-        future = dict(past, closing_date="2099-01-01T00:00:00+00:00")
-        self.assertEqual(self._with_fetch(200, "active", future)[0], "VERIFIED")
+        future = dict(past, closing_date="2099-01-01T00:00:00+00:00",
+                      title="Backend Engineer", company="Acme")
+        page = "Backend Engineer at Acme. Responsibilities: build. Apply now."
+        self.assertEqual(self._with_fetch(200, page, future)[0], "VERIFIED")
 
     def test_13_verification_timestamp_persisted(self):
         conn = apimod.get_conn()

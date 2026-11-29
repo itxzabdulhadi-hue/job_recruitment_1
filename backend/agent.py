@@ -24,26 +24,73 @@ def dedupe_key(job):
     keys = dedupe_keys(job)
     return keys[0] if keys else "unknown"
 
-def dedupe_keys(job):
-    """All identity signals for a listing, strongest first.
+# Hosts that only aggregate/redirect to somebody else's vacancy. Two URLs on
+# different *real* employer hosts mean two different postings even if the title
+# matches, so the host is part of the URL identity.
+AGGREGATOR_HOSTS = {
+    "jooble.org", "adzuna.com", "adzuna.co.uk", "careerjet.com", "indeed.com",
+    "linkedin.com", "glassdoor.com", "rapidapi.com", "jsearch.p.rapidapi.com",
+    "remotive.com", "skillzdunya.com",
+}
 
-    Different providers report different external IDs for the same vacancy, so
-    matching uses the UNION of signals: external ID, normalized application URL,
-    and title+company+location. A match on any signal merges the listings.
+def _host(url):
+    try:
+        h = urlparse(url or "").netloc.lower()
+        return h[4:] if h.startswith("www.") else h
+    except Exception:
+        return ""
+
+def _norm_text(v):
+    return re.sub(r"\s+", " ", (v or "").lower().strip())
+
+def dedupe_keys(job):
+    """Identity signals for a listing.
+
+    IMPORTANT: an external ID is only unique *within* its provider. Two different
+    sites routinely hand out the same numeric id (Jooble "111" and Adzuna "111"
+    are unrelated vacancies), so an external id is never a cross-provider match.
+    URL matches are host-scoped for the same reason.
     """
     keys = []
+    provider = (job.get("source_provider") or "").strip().lower()
     ext = (job.get("external_id") or "").strip()
     if ext:
-        keys.append(f"ext:{ext.lower()}")
+        keys.append(f"ext:{provider}:{ext.lower()}")
+
     app = normalize_url(job.get("application_url") or job.get("listing_url") or "")
     if app:
         keys.append(f"url:{app}")
-    title = re.sub(r"\s+", " ", (job.get("title") or "").lower().strip())
-    company = re.sub(r"\s+", " ", (job.get("company") or "").lower().strip())
-    loc = re.sub(r"\s+", " ", (job.get("location") or "").lower().strip())
+        host = _host(app)
+        if host and host not in AGGREGATOR_HOSTS:
+            # Same employer-hosted posting, possibly reached via another feed.
+            keys.append(f"hosturl:{host}:{urlparse(app).path.rstrip('/').lower()}")
+
+    title, company, loc = _norm_text(job.get("title")), _norm_text(job.get("company")), _norm_text(job.get("location"))
     if title and company and loc:
         keys.append(f"tcl:{title}|{company}|{loc}")
+    if title and company:
+        # USEFUL fallback for feeds that omit or format location differently.
+        keys.append(f"tc:{title}|{company}")
     return keys
+
+def is_same_vacancy(a, b):
+    """Guard against merging unrelated roles that merely share a key.
+
+    A merge is only allowed when the two listings do not contradict each other on
+    the fields that identify a vacancy. Prevents 'Data Scientist' and 'Junior
+    Software Developer' collapsing into one record just because both lack a
+    location (which would otherwise produce an identical title+company key).
+    """
+    t1, t2 = _norm_text(a.get("title")), _norm_text(b.get("title"))
+    if t1 and t2 and t1 != t2:
+        return False
+    c1, c2 = _norm_text(a.get("company")), _norm_text(b.get("company"))
+    if c1 and c2 and c1 != c2:
+        return False
+    l1, l2 = _norm_text(a.get("location")), _norm_text(b.get("location"))
+    if l1 and l2 and l1 != l2:
+        return False
+    return True
 
 def analyze_candidate(candidate, education, work, skills, prefs):
     """Derive search queries from CRM data only. Never invents qualifications."""
@@ -158,6 +205,8 @@ def run_search(candidate_readable_id, user, limit_per_provider=10, force=False):
                         }
                         return {"ok": True, "cached": True, "search_id": recent["id"], "analysis": analysis,
                                 "jobs": jobs, "providers_used": json.loads(recent["providers_json"] or "[]"),
+                                "providers_ok": json.loads(recent["providers_json"] or "[]"),
+                                "queries_used": rc.get("queries", []),
                                 "provider_errors": {}, "counts": counts,
                                 "note": f"Cached results from {recent['search_date']} (within {CACHE_HOURS}h). Use force=true to re-run."}
                 except Exception:
@@ -167,37 +216,54 @@ def run_search(candidate_readable_id, user, limit_per_provider=10, force=False):
 
     providers = enabled_providers()
     providers_used = []
+    providers_ok = []
     errors = {}
     raw_jobs = []
-    query = analysis["queries"][0] if analysis["queries"] else "general"
+    # Search every provider with up to MAX_QUERIES of the candidate's real queries,
+    # stopping per provider once it has returned enough listings. More queries means
+    # better coverage of a candidate's actual titles/skills, not invented ones.
+    MAX_QUERIES = max(1, int(os.environ.get("AGENT_MAX_QUERIES", "3")))
+    queries = analysis["queries"][:MAX_QUERIES] or ["general"]
+
     for p in providers:
-        try:
-            res = p["instance"].search(query, location=analysis["location"], limit=limit_per_provider)
-            providers_used.append(p["provider"])
-            if res.ok:
-                for j in res.jobs:
-                    j["source_provider"] = p["provider"]
-                    raw_jobs.append(j)
-                # update provider success
-                conn = get_conn()
-                try:
-                    conn.execute("UPDATE provider_configs SET status='connected', last_success_at=?, last_error=NULL, usage_json=? WHERE provider=?",
-                                 (now_iso(), json.dumps(res.usage), p["provider"]))
-                    conn.commit()
-                finally:
-                    conn.close()
-            else:
-                errors[p["provider"]] = res.error
-                conn = get_conn()
-                try:
-                    conn.execute("UPDATE provider_configs SET status='error', last_error=?, last_error_at=? WHERE provider=?",
-                                 (res.error[:1000], now_iso(), p["provider"]))
-                    conn.commit()
-                finally:
-                    conn.close()
-        except Exception as e:
-            errors[p["provider"]] = str(e)[:500]
-            providers_used.append(p["provider"])
+        got = 0
+        provider_failed = None
+        for q in queries:
+            if got >= limit_per_provider:
+                break
+            try:
+                res = p["instance"].search(q, location=analysis["location"], limit=limit_per_provider - got)
+            except Exception as e:
+                provider_failed = str(e)[:500]
+                break
+            if not res.ok:
+                provider_failed = res.error
+                break
+            for j in (res.jobs or []):
+                j["source_provider"] = p["provider"]
+                raw_jobs.append(j)
+            got += len(res.jobs or [])
+            conn = get_conn()
+            try:
+                conn.execute("UPDATE provider_configs SET status='connected', last_success_at=?, "
+                             "last_error=NULL, usage_json=? WHERE provider=?",
+                             (now_iso(), json.dumps(res.usage), p["provider"]))
+                conn.commit()
+            finally:
+                conn.close()
+
+        providers_used.append(p["provider"])
+        if got > 0 or provider_failed is None:
+            providers_ok.append(p["provider"])
+        if provider_failed is not None:
+            errors[p["provider"]] = provider_failed
+            conn = get_conn()
+            try:
+                conn.execute("UPDATE provider_configs SET status='error', last_error=?, last_error_at=? WHERE provider=?",
+                             (str(provider_failed)[:1000], now_iso(), p["provider"]))
+                conn.commit()
+            finally:
+                conn.close()
 
     # Best-effort detail retrieval for listings that arrived without a description
     # (bounded, and a detail failure never invalidates the listing).
@@ -225,7 +291,10 @@ def run_search(candidate_readable_id, user, limit_per_provider=10, force=False):
         matched = None
         for k in keys:
             if k in key_index:
-                matched = key_index[k]
+                candidate_idx = key_index[k]
+                # Only merge if the two listings agree they are the same vacancy.
+                if is_same_vacancy(clusters[candidate_idx]["job"], j):
+                    matched = candidate_idx
                 break
         if matched is None:
             job = dict(j)
@@ -281,24 +350,24 @@ def run_search(candidate_readable_id, user, limit_per_provider=10, force=False):
                     qualifications=COALESCE(NULLIF(?,''),qualifications), skills=COALESCE(NULLIF(?,''),skills),
                     salary=COALESCE(NULLIF(?,''),salary), closing_date=COALESCE(NULLIF(?,''),closing_date),
                     application_url=COALESCE(NULLIF(?,''),application_url), listing_url=COALESCE(NULLIF(?,''),listing_url),
-                    sources_json=?, last_retrieved=? WHERE id=?""",
+                    sources_json=?, multi_source=?, last_retrieved=? WHERE id=?""",
                     (j.get("description", ""), j.get("qualifications", ""), j.get("skills", ""), j.get("salary", ""),
                      j.get("closing_date", ""), j.get("application_url", ""), j.get("listing_url", ""),
-                     json.dumps(sources), now_iso(), job_id))
+                     json.dumps(sources), 1 if len(sources) > 1 else 0, now_iso(), job_id))
             else:
                 job_id = new_uuid()
                 readable = next_readable_id(conn, "JOB", "job")
                 conn.execute("""INSERT INTO jobs(id,readable_id,external_id,title,company,company_website,description,
                     responsibilities,qualifications,skills,experience_req,location,country,employment_type,work_arrangement,
                     salary,posting_date,closing_date,source_provider,sources_json,listing_url,application_url,
-                    last_retrieved,last_verified,verification_status,verification_evidence)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    last_retrieved,last_verified,verification_status,verification_evidence,multi_source)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (job_id, readable, j.get("external_id", ""), j.get("title", ""), j.get("company", ""), j.get("company_website", ""),
                      j.get("description", ""), j.get("responsibilities", ""), j.get("qualifications", ""), j.get("skills", ""),
                      j.get("experience_req", ""), j.get("location", ""), j.get("country", ""), j.get("employment_type", ""),
                      j.get("work_arrangement", ""), j.get("salary", ""), j.get("posting_date", ""), j.get("closing_date", ""),
                      j.get("source_provider", ""), json.dumps(sources), j.get("listing_url", ""), j.get("application_url", ""),
-                     now_iso(), None, "UNCERTAIN", ""))
+                     now_iso(), None, "UNCERTAIN", "", 1 if len(sources) > 1 else 0))
             conn.commit()
             stored.append(job_id)
         # Verify each stored job
@@ -334,7 +403,8 @@ def run_search(candidate_readable_id, user, limit_per_provider=10, force=False):
             if r:
                 jobs_out.append(dict(r))
         return {"ok": True, "cached": False, "search_id": search_id, "analysis": analysis,
-                "jobs": jobs_out, "providers_used": providers_used, "provider_errors": errors,
+                "jobs": jobs_out, "providers_used": providers_used, "providers_ok": providers_ok,
+                "queries_used": queries, "provider_errors": errors,
                 "counts": {"retrieved": len(stored), "verified": verified, "uncertain": uncertain, "expired": expired}}
     finally:
         conn.close()

@@ -366,6 +366,7 @@ async function vAgent(m){
       <input id="ag-id" placeholder="USR-000001" value="${esc(readable||"")}" style="max-width:200px" ${ME.role==="candidate"?"readonly":""}>
       <button id="ag-run" class="primary">Find jobs</button>
       <label class="chk"><input type="checkbox" id="ag-force"> Force refresh (ignore cache)</label>
+      <label class="chk"><input type="checkbox" id="ag-verified"> Verified only</label>
     </div>
     <p class="small muted">The agent never submits applications. You apply manually through the direct links.</p>
     <div id="ag-providers" class="small"></div>
@@ -400,16 +401,19 @@ async function vAgent(m){
     $("#ag-msg").textContent = "Contacting enabled providers — this can take up to a minute.";
     $("#ag-results").innerHTML = ""; $("#ag-analysis").innerHTML = "";
     try{
-      const r = await api("/api/agent/search",{method:"POST",body:JSON.stringify({candidate_id:cid, force:$("#ag-force").checked})});
+      const r = await api("/api/agent/search",{method:"POST",body:JSON.stringify({candidate_id:cid, force:$("#ag-force").checked, verified_only:$("#ag-verified").checked})});
       const a = r.analysis || {};
       $("#ag-analysis").innerHTML = `<div class="analysis"><b>Queries derived from CRM:</b> ${esc((a.queries||[]).join(" · "))}
         <br><b>Location:</b> ${esc(a.location||"not specified")} ${a.country?`(${esc(a.country)})`:""}
         <br><b>Skills considered:</b> ${esc((a.skills||[]).join(", ")||"none recorded")}
         ${(a.missing||[]).length?`<br><span class="warn">Missing in CRM (not guessed): ${esc(a.missing.join(", "))}</span>`:""}</div>`;
       const errs = r.provider_errors || {};
+      const q = (r.queries_used||[]).join(" · ");
+      const hidden = r.filtered ? ` <b>${r.filtered.hidden} non-verified hidden by the “verified only” filter.</b>` : "";
       $("#ag-msg").innerHTML = r.cached
-        ? `Cached results reused — ${esc(r.note||"")}`
-        : `Searched ${(r.providers_used||[]).length} enabled provider(s). Retrieved ${r.counts.retrieved} unique listings — ${r.counts.verified} verified, ${r.counts.uncertain} uncertain, ${r.counts.expired} expired.`
+        ? `Cached results reused — ${esc(r.note||"")}${hidden}`
+        : `Searched ${(r.providers_used||[]).length} enabled provider(s) with ${(r.queries_used||[]).length} CRM-derived quer${(r.queries_used||[]).length===1?"y":"ies"}${q?`: ${esc(q)}`:""}.
+           Retrieved <b>${r.counts.retrieved} unique</b> listings — ${r.counts.verified} verified, ${r.counts.uncertain} uncertain, ${r.counts.expired} expired.${hidden}`
           + (Object.keys(errs).length ? `<br><span class="warn">Provider errors (other providers continued): ${esc(Object.entries(errs).map(([k,v])=>k+": "+v).join(" | "))}</span>` : "");
       $("#ag-results").innerHTML = jobCards(r.jobs||[], true);
       if((r.jobs||[]).length === 0 && !r.cached){
@@ -456,17 +460,22 @@ function jobCards(jobs, hideEmpty){
       </div></div>`;
   }).join("");
 }
+let JOBS_VERIFIED_ONLY = false;
 async function vJobs(m){
-  const d = await api("/api/jobs");
-  const counts = d.jobs.reduce((a,j)=>{a[j.verification_status]=(a[j.verification_status]||0)+1;return a;},{});
+  const d = await api(`/api/jobs?unique=1${JOBS_VERIFIED_ONLY ? "&verified_only=1" : ""}`);
+  const all = await api("/api/jobs?unique=1");
+  const counts = all.jobs.reduce((a,j)=>{a[j.verification_status]=(a[j.verification_status]||0)+1;return a;},{});
   m.innerHTML = `<h2>Job Listings</h2>
+  <p class="muted small">Each vacancy appears once, even when several providers reported it.</p>
   <div class="row" style="margin-bottom:12px">
-    <span class="badge">All: ${d.jobs.length}</span>
+    <span class="badge">Unique: ${all.jobs.length}</span>
     <span class="badge VERIFIED">VERIFIED: ${counts.VERIFIED||0}</span>
     <span class="badge UNCERTAIN">UNCERTAIN: ${counts.UNCERTAIN||0}</span>
     <span class="badge EXPIRED">EXPIRED: ${counts.EXPIRED||0}</span>
+    <label class="chk"><input type="checkbox" id="jobs-verified" ${JOBS_VERIFIED_ONLY?"checked":""}> Verified only</label>
   </div>
   <div id="jobs-list">${jobCards(d.jobs)}</div>`;
+  $("#jobs-verified").onchange = (e) => { JOBS_VERIFIED_ONLY = e.target.checked; vJobs(m); };
 }
 
 /* ----------------------------- Searches ------------------------------- */
